@@ -20,7 +20,7 @@
 
 ---
 
-Source code for Helium - Student Planner is organized across [deployment & local dev code](https://github.com/HeliumEdu/infra), [apps](https://github.com/HeliumEdu/frontend), [backend](https://github.com/HeliumEdu/platform), and [landing site](https://github.com/HeliumEdu/www).
+Source code for Helium - Student Planner is organized across [deployment & local dev code](https://github.com/inertlabs/infra), [apps](https://github.com/inertlabs/frontend), [backend](https://github.com/inertlabs/platform), and [landing site](https://github.com/inertlabs/www).
 
 Helium's direction is shaped by the students who use it every day, but I ([Alex Laird](https://github.com/alexdlaird)) am the one writing the code, designing the features, and making sure everything feels polished and reliable.
 
