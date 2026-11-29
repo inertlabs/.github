@@ -1,5 +1,3 @@
-Inert Labs makes focused tools for everyday life that stay out of your way.
-
 <p align="center">
   <a href="https://www.heliumedu.com"><img src="https://www.heliumedu.com/img/helium-logo.png" alt="Helium" width="300" /></a>
   <br />
