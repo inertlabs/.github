@@ -16,7 +16,11 @@
   <a href="https://www.patreon.com/alexdlaird/membership"><img src="https://www.heliumedu.com/img/support-patreon.png" alt="Support on Patreon" height="30" /></a>
 </p>
 
-Helium's code is organized across [deployment & local dev](https://github.com/inertlabs/infra), [apps](https://github.com/inertlabs/frontend), [backend](https://github.com/inertlabs/platform), [connector](https://github.com/inertlabs/connector), and [landing site](https://github.com/inertlabs/www). Building an integration? See the [API docs](https://api.heliumedu.com/docs). Need help? Visit the [Support Portal](https://www.heliumedu.com/support).
+Helium's code is organized across [deployment & local dev](https://github.com/inertlabs/infra), [apps](https://github.com/inertlabs/frontend), [backend](https://github.com/inertlabs/platform), [connector](https://github.com/inertlabs/connector), and [landing site](https://github.com/inertlabs/www).
+
+- Building an integration? See the [API docs](https://api.heliumedu.com/docs).
+- Running your own instance? Start with [Self-Hosting](https://github.com/inertlabs/infra#self-hosting).
+- Need help? Visit the [Support Portal](https://www.heliumedu.com/support).
 
 ---
 
