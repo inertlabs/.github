@@ -1,0 +1,41 @@
+name: Crowdin Upload (Upload a repo's sources and translations to Crowdin)
+
+# Uploads the calling repo's sources, then its translations (approved), into the Crowdin branch the Crowdin GitHub
+# integration syncs that repo to. The repo is the source of truth, and a string added in the same push has a source to
+# attach its translation to before the integration syncs. The caller owns the push triggers and `crowdin.yml`.
+on:
+  workflow_call:
+    inputs:
+      crowdin_branch:
+        description: "Crowdin branch the Crowdin GitHub integration syncs the repo to"
+        required: true
+        type: string
+    secrets:
+      crowdin_api_key:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  upload:
+    name: Upload Sources and Translations
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Upload sources and translations to Crowdin
+        uses: crowdin/github-action@v3
+        with:
+          config: crowdin.yml
+          project_id: 949327
+          token: ${{ secrets.crowdin_api_key }}
+          crowdin_branch_name: ${{ inputs.crowdin_branch }}
+          upload_sources: true
+          upload_sources_args: '--preserve-hierarchy'
+          upload_translations: true
+          upload_translations_args: '--preserve-hierarchy'
+          auto_approve_imported: true
+          download_translations: false
+          create_pull_request: false
