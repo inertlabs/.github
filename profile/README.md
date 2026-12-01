@@ -20,6 +20,7 @@ Helium's code is organized across [deployment & local dev](https://github.com/in
 
 - Building an integration? See the [API docs](https://api.heliumedu.com/docs).
 - Running your own instance? Start with [Self-Hosting](https://github.com/inertlabs/infra#self-hosting).
+- Speak another language? Help [translate Helium](https://crowdin.com/project/heliumedu).
 - Need help? Visit the [Support Portal](https://www.heliumedu.com/support).
 
 ---
