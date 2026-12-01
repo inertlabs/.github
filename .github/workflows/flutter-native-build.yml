@@ -1,0 +1,185 @@
+name: Flutter Native Build (unsigned check)
+
+# Builds a Flutter app's native side, iOS unsigned and Android debug, so a pull request (a dependency bump especially)
+# proves it still compiles before it can merge. Nothing is signed or uploaded. The app supplies `make build-ios`.
+on:
+  workflow_call:
+    inputs:
+      ios:
+        description: "Build iOS (unsigned, on a self-hosted Mac)"
+        required: false
+        type: boolean
+        default: true
+      android:
+        description: "Build an Android debug APK"
+        required: false
+        type: boolean
+        default: false
+      android_runs_on:
+        description: "JSON runner labels for the Android build"
+        required: false
+        type: string
+        default: '"ubuntu-latest"'
+      dotenv:
+        description: "Contents of the app's .env for the build (not secret); empty writes none"
+        required: false
+        type: string
+        default: ''
+    secrets:
+      firebase_options_dart:
+        description: "Base64 lib/firebase_options.dart, written before building when given"
+        required: false
+      google_service_info_plist:
+        description: "Base64 ios/Runner/GoogleService-Info.plist, written before building when given"
+        required: false
+      google_services_json:
+        description: "Base64 android/app/google-services.json, written before building when given"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    name: iOS
+    if: inputs.ios
+    runs-on: [self-hosted, macos, arm64]
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Homebrew path
+        run: echo "/opt/homebrew/bin" >> "$GITHUB_PATH"
+
+      - name: Select latest stable Xcode
+        uses: alexdlaird/shipshape/select-xcode@v1
+
+      - name: Read Flutter version
+        id: flutter-version
+        run: echo "version=$(tr -d '[:space:]' < .flutter-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Flutter
+        uses: flutter-actions/setup-flutter@v4
+        with:
+          channel: stable
+          version: ${{ steps.flutter-version.outputs.version }}
+          cache: true
+
+      - name: Write Firebase config
+        env:
+          FIREBASE_OPTIONS_DART: ${{ secrets.firebase_options_dart }}
+          GOOGLE_SERVICE_INFO_PLIST: ${{ secrets.google_service_info_plist }}
+        run: |
+          if [ -n "$FIREBASE_OPTIONS_DART" ]; then
+            echo -n "$FIREBASE_OPTIONS_DART" | base64 --decode -o lib/firebase_options.dart
+          fi
+          if [ -n "$GOOGLE_SERVICE_INFO_PLIST" ]; then
+            echo -n "$GOOGLE_SERVICE_INFO_PLIST" | base64 --decode -o ios/Runner/GoogleService-Info.plist
+          fi
+
+      - name: Write build environment
+        if: inputs.dotenv != ''
+        env:
+          DOTENV: ${{ inputs.dotenv }}
+        run: printf '%s\n' "$DOTENV" > .env
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Install pods
+        uses: alexdlaird/shipshape/pod-install@v1
+
+      - name: Build iOS (unsigned)
+        run: make build-ios
+
+      - name: Cleanup
+        if: always()
+        env:
+          FIREBASE_OPTIONS_DART: ${{ secrets.firebase_options_dart }}
+          GOOGLE_SERVICE_INFO_PLIST: ${{ secrets.google_service_info_plist }}
+        run: |
+          rm -f .env
+          if [ -n "$FIREBASE_OPTIONS_DART" ]; then rm -f lib/firebase_options.dart; fi
+          if [ -n "$GOOGLE_SERVICE_INFO_PLIST" ]; then rm -f ios/Runner/GoogleService-Info.plist; fi
+
+  android:
+    name: Android
+    if: inputs.android
+    runs-on: ${{ fromJSON(inputs.android_runs_on) }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Free disk space
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift \
+            /usr/local/share/boost /opt/microsoft
+          df -h /
+
+      - uses: actions/checkout@v6
+
+      - name: Point at the Mac's Android SDK
+        if: runner.os == 'macOS'
+        run: |
+          SDK="${ANDROID_HOME:-}"
+          if [ -z "$SDK" ]; then
+            SDK="$HOME/Library/Android/sdk"
+            [ -d "$SDK" ] || SDK=/Users/Shared/android-sdk
+          fi
+          if [ ! -d "$SDK" ]; then
+            echo "::error::No Android SDK on this Mac; run tools/init/dev-init-mac-android-sdk there"
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Read Flutter version
+        id: flutter-version
+        run: echo "version=$(tr -d '[:space:]' < .flutter-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Flutter
+        uses: flutter-actions/setup-flutter@v4
+        with:
+          channel: stable
+          version: ${{ steps.flutter-version.outputs.version }}
+          cache: true
+
+      - name: Write Firebase config
+        env:
+          FIREBASE_OPTIONS_DART: ${{ secrets.firebase_options_dart }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.google_services_json }}
+        run: |
+          if [ -n "$FIREBASE_OPTIONS_DART" ]; then
+            echo -n "$FIREBASE_OPTIONS_DART" | base64 --decode > lib/firebase_options.dart
+          fi
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo -n "$GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json
+          fi
+
+      - name: Write build environment
+        if: inputs.dotenv != ''
+        env:
+          DOTENV: ${{ inputs.dotenv }}
+        run: printf '%s\n' "$DOTENV" > .env
+
+      # Debug, so no upload key is needed: it compiles the same Gradle, Kotlin and plugin code a dependency bump can break.
+      - name: Build Android (debug)
+        run: |
+          flutter pub get
+          flutter build apk --debug
+
+      - name: Cleanup
+        if: always()
+        env:
+          FIREBASE_OPTIONS_DART: ${{ secrets.firebase_options_dart }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.google_services_json }}
+        run: |
+          rm -f .env
+          if [ -n "$FIREBASE_OPTIONS_DART" ]; then rm -f lib/firebase_options.dart; fi
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then rm -f android/app/google-services.json; fi

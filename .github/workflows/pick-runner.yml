@@ -1,0 +1,89 @@
+name: Pick Runner (GitHub Linux, or the self-hosted Mac when Linux minutes run out)
+
+# Decides, on the self-hosted Mac, whether a run's Linux-capable jobs go to GitHub's Linux or to the Mac. GitHub refuses
+# to start a Linux job once a private repo's minutes run out (or a payment fails), and a refused job can't react, so the
+# answer comes from the run history: the most recent GitHub-hosted job this calendar month (when included minutes reset)
+# is the evidence, earlier attempts of this run included. Refused for billing: the Mac. Ran: Linux. None yet this month:
+# Linux. One run is refused before the switch (re-run all its jobs, not only the failed ones, so this looks again).
+#
+# Minutes are per account, so with the bot's secrets the history is every private repo the bot can see in the caller's
+# account, and one refusal anywhere switches them all; without them, only the caller's repo, read with the run's token.
+# The caller grants that token `actions: read` (runs and jobs) and `checks: read` (a refused job's annotation).
+#
+# While the jobs go to the Mac, a probe job tries GitHub's Linux on each run: refused, it keeps the evidence current;
+# started, the next run goes back to Linux, whenever minutes return. A forced Mac run skips it.
+on:
+  workflow_call:
+    inputs:
+      force_self_hosted:
+        description: "Send the jobs to the Mac whatever the history says (a manual override)"
+        required: false
+        type: boolean
+        default: false
+      runs_on:
+        description: "JSON runner labels the picker itself runs on (the Mac the jobs fall back to)"
+        required: false
+        type: string
+        default: '["self-hosted", "macos", "arm64"]'
+    secrets:
+      bot_app_id:
+        required: false
+      bot_private_key:
+        required: false
+    outputs:
+      self_hosted:
+        description: "'true' when the jobs should run on the self-hosted Mac, 'false' for GitHub's Linux"
+        value: ${{ jobs.pick.outputs.self_hosted }}
+
+permissions:
+  actions: read
+  checks: read
+
+jobs:
+  pick:
+    runs-on: ${{ fromJSON(inputs.runs_on) }}
+    timeout-minutes: 5
+    env:
+      HAS_BOT: ${{ secrets.bot_app_id != '' && secrets.bot_private_key != '' }}
+    outputs:
+      self_hosted: ${{ steps.pick.outputs.self-hosted }}
+    steps:
+      - name: Generate GitHub App token
+        id: app-token
+        if: env.HAS_BOT == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.bot_app_id }}
+          private-key: ${{ secrets.bot_private_key }}
+          owner: ${{ github.repository_owner }}
+          skip-token-revoke: true
+
+      - name: List the account's private repos
+        id: repos
+        if: env.HAS_BOT == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          {
+            echo "slugs<<EOF"
+            gh api /installation/repositories --paginate --jq '.repositories[] | select(.private) | .full_name'
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Pick the runner
+        id: pick
+        uses: alexdlaird/shipshape/pick-runner@v1
+        with:
+          token: ${{ steps.app-token.outputs.token || github.token }}
+          repo-slugs: ${{ steps.repos.outputs.slugs || github.repository }}
+          force-self-hosted: ${{ inputs.force_self_hosted }}
+
+  probe:
+    name: Check for GitHub-hosted minutes
+    needs: pick
+    if: needs.pick.outputs.self_hosted == 'true' && !inputs.force_self_hosted
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    continue-on-error: true
+    steps:
+      - run: echo "GitHub-hosted runners are available again"
