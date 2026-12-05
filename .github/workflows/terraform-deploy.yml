@@ -2,10 +2,9 @@ name: Terraform Deploy (Bump a component's version in infra and apply it)
 
 # Commits the component's version variable to `terraform/environments/<environment>/variables.tf` in inertlabs/infra
 # (`[<component>] Deploy X.Y.Z to <environment>`), applies the matching Terraform Cloud run (discarding competing runs,
-# except the other release's, which that release applies), and waits until `status_url` reports the version. A re-run
-# with nothing to commit applies the run if it's still waiting, or starts a new one if it failed; if Terraform Cloud
-# missed the version's commit, there is no run, and a new commit to main is needed. The caller verifies the release's
-# artifacts first.
+# except the other release's, which that release applies), and waits until `status_url` reports the version. Safe to
+# re-run: a version already live is done; one already on main applies its run if it's still waiting, or starts a new
+# one if it failed or Terraform Cloud missed the push. The caller verifies the release's artifacts first.
 on:
   workflow_call:
     inputs:
@@ -107,7 +106,7 @@ jobs:
           git config user.email "${{ steps.get-bot-user-id.outputs.user-id }}+${{ steps.app-token.outputs.app-slug }}[bot]@users.noreply.github.com"
 
       - name: Install dependencies
-        run: pip install requests==2.34.2 GitPython==3.1.57
+        run: pip install requests==2.34.2
 
       - name: Run deployment script
         env:
