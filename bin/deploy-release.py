@@ -182,7 +182,8 @@ def find_and_apply_terraform_run(environment, version, terraform_token, componen
     Find the Terraform run for this release and apply it, discarding competing runs. A new run is one created after
     ``pushed_at``, so an older run of the same version (a rollback or redeploy) isn't mistaken for it. A re-run that had
     nothing to commit (``expect_new_run`` False) applies the release's run if it's still waiting, starts a new one if
-    it failed, and otherwise has nothing to do.
+    it failed, and otherwise has nothing to do. A run started through the API plans the latest commit Terraform Cloud
+    fetched, so a release whose push it missed needs a new commit, not a new run.
     """
     print(f"\nFinding and applying Terraform run ...")
 
@@ -247,7 +248,8 @@ def find_and_apply_terraform_run(environment, version, terraform_token, componen
 
         if release_run is None:
             if not expect_new_run:
-                print(f"✓ No [{component}] run is waiting for version {version}, nothing to apply")
+                print(f"✓ No [{component}] run is waiting for version {version}, nothing to apply. If it isn't "
+                      f"live, Terraform Cloud missed its commit: push a commit to the infra repo's main, then rerun")
                 return True
             continue
 
