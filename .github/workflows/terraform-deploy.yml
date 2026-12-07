@@ -32,11 +32,6 @@ on:
         description: "Deploy commit prefix of the other component's release, whose runs are never discarded"
         required: true
         type: string
-      tag_infra:
-        description: "Tag the infra repo with VERSION+RUN_NUMBER after a prod deploy"
-        required: false
-        type: boolean
-        default: false
     secrets:
       terraform_api_token:
         required: true
@@ -124,14 +119,3 @@ jobs:
             --version-variable "$VERSION_VARIABLE" \
             --status-url "$STATUS_URL" \
             --other-release-prefix "$OTHER_RELEASE_PREFIX"
-
-      - name: Tag infra deploy
-        if: inputs.tag_infra && inputs.environment == 'prod'
-        env:
-          VERSION: ${{ inputs.version }}
-          BUILD_NUMBER: ${{ github.run_number }}
-        run: |
-          TAG="${VERSION}+${BUILD_NUMBER}"
-          cd deploy
-          git tag -a "$TAG" -m "Deploy $TAG"
-          git push origin "$TAG"
