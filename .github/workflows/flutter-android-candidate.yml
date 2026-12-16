@@ -3,7 +3,7 @@ name: Flutter Android Candidate (Build and upload to Play Internal)
 # Builds a Flutter app's signed app bundle and uploads it to Google Play's Internal track as a release candidate,
 # keeping its version code as the `android-build` artifact; a release later promotes that exact version code. The app
 # supplies `make build-aab BUILD=<n>` (VERSION and signing from SIGNING_* in the environment) and the `fastlane` lanes
-# `next_version_code` and `deploy_internal` (aab_path:, version:).
+# `next_version_code` and `deploy_internal` (aab_path:, version:), and optionally a native test target.
 on:
   workflow_call:
     inputs:
@@ -36,6 +36,11 @@ on:
         required: false
         type: string
         default: 'LOG_LEVEL=INFO'
+      test_target:
+        description: "Make target that tests the native code after the build, before the upload; empty runs none"
+        required: false
+        type: string
+        default: ''
     secrets:
       google_play_service_account_key:
         required: true
@@ -226,6 +231,12 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.android_signing_store_password }}
           VERSION: ${{ steps.version.outputs.version }}
         run: make build-aab BUILD=${{ steps.build-number.outputs.number }}
+
+      - name: Test native code
+        if: inputs.test_target != ''
+        env:
+          TEST_TARGET: ${{ inputs.test_target }}
+        run: make "$TEST_TARGET"
 
       - name: Deploy to Google Play Internal track
         env:

@@ -3,7 +3,7 @@ name: Flutter iOS Candidate (Build and upload to TestFlight)
 # Builds a Flutter app's IPA on a Mac (self-hosted by default) and uploads it to TestFlight as a release candidate,
 # keeping its build number as the `ios-build` artifact; a release later submits that exact build. The app supplies `make
 # build-ipa BUILD=<n>` (VERSION in the environment) and the `fastlane` lanes `next_build_number` (version:, floor:) and `deploy_testflight` (version:,
-# build_number:).
+# build_number:), and optionally a native test target.
 on:
   workflow_call:
     inputs:
@@ -51,6 +51,11 @@ on:
         required: false
         type: boolean
         default: true
+      test_target:
+        description: "Make target that tests the native code after the build, before the upload; empty runs none"
+        required: false
+        type: string
+        default: ''
     secrets:
       app_store_connect_api_key_id:
         required: true
@@ -262,6 +267,12 @@ jobs:
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.app_store_connect_api_issuer_id }}
           VERSION: ${{ needs.check.outputs.version }}
         run: make build-ipa BUILD=${{ steps.build-number.outputs.number }}
+
+      - name: Test native code
+        if: inputs.test_target != ''
+        env:
+          TEST_TARGET: ${{ inputs.test_target }}
+        run: make "$TEST_TARGET"
 
       - name: Deploy to TestFlight
         env:
