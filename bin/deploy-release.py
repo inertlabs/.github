@@ -166,7 +166,7 @@ def _find_push_run(repository, token, commit_sha, timeout_minutes=5):
     """The Terraform run the release's push started, or None if none started within ``timeout_minutes``."""
     for _ in range((timeout_minutes * 60) // 10):
         time.sleep(10)
-        runs = _github_request("GET", f"repos/{repository}/actions/workflows/terraform.yml/runs", token,
+        runs = _github_request("GET", f"repos/{repository}/actions/workflows/deploy.yml/runs", token,
                                params={"head_sha": commit_sha, "event": "push"}).json()["workflow_runs"]
         if runs:
             return min(runs, key=lambda run: run["created_at"])["id"]
@@ -176,7 +176,7 @@ def _find_push_run(repository, token, commit_sha, timeout_minutes=5):
 def _dispatch_run(repository, token, environment):
     """Start a Terraform run for the environment; the bot's dispatch is a release, applying main without approval."""
     print(f"  Dispatching a Terraform run for {environment} ...")
-    response = _github_request("POST", f"repos/{repository}/actions/workflows/terraform.yml/dispatches", token,
+    response = _github_request("POST", f"repos/{repository}/actions/workflows/deploy.yml/dispatches", token,
                                json={"ref": "main", "inputs": {"environment": environment},
                                      "return_run_details": True})
     return response.json()["workflow_run_id"]

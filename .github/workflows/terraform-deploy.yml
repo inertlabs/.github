@@ -1,7 +1,7 @@
 name: Terraform Deploy (Bump a component's version in infra and apply it)
 
 # Commits the component's version variable to `terraform/environments/<environment>/variables.tf` in the org's infra
-# (`[<component>] Deploy X.Y.Z to <environment>`), waits for infra's Terraform workflow to apply it (a release deploy
+# (`[<component>] Deploy X.Y.Z to <environment>`), waits for infra's Deploy workflow to apply it (a release deploy
 # applies main's latest commit without approval), and waits until `status_url` reports the version. Safe to re-run: a
 # version already live is done; one already on main dispatches a new Terraform run. The caller verifies the release's
 # artifacts first.
