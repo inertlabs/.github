@@ -1,10 +1,10 @@
 name: Terraform Deploy (Bump a component's version in infra and apply it)
 
-# Commits the component's version variable to `terraform/environments/<environment>/variables.tf` in inertlabs/infra
-# (`[<component>] Deploy X.Y.Z to <environment>`), applies the matching Terraform Cloud run (discarding competing runs,
-# except the other release's, which that release applies), and waits until `status_url` reports the version. Safe to
-# re-run: a version already live is done; one already on main applies its run if it's still waiting, or starts a new
-# one if it failed or Terraform Cloud missed the push. The caller verifies the release's artifacts first.
+# Commits the component's version variable to `terraform/environments/<environment>/variables.tf` in the org's infra
+# (`[<component>] Deploy X.Y.Z to <environment>`), waits for infra's Terraform workflow to apply it (a release deploy
+# applies main's latest commit without approval), and waits until `status_url` reports the version. Safe to re-run: a
+# version already live is done; one already on main dispatches a new Terraform run. The caller verifies the release's
+# artifacts first.
 on:
   workflow_call:
     inputs:
@@ -17,7 +17,7 @@ on:
         required: true
         type: string
       environment:
-        description: "Environment (Terraform Cloud workspace) to deploy to"
+        description: "Environment (terraform/environments/<environment>) to deploy to"
         required: true
         type: string
       version_variable:
@@ -28,13 +28,7 @@ on:
         description: "URL that reports the live version as JSON `version`"
         required: true
         type: string
-      other_release_prefix:
-        description: "Deploy commit prefix of the other component's release, whose runs are never discarded"
-        required: true
-        type: string
     secrets:
-      terraform_api_token:
-        required: true
       helium_bot_app_id:
         required: true
       helium_bot_private_key:
@@ -52,7 +46,6 @@ jobs:
       FORCE_COLOR: 1
       PYTHONUNBUFFERED: 1
       PYTHONDONTWRITEBYTECODE: 1
-      TERRAFORM_API_TOKEN: ${{ secrets.terraform_api_token }}
       ENVIRONMENT: ${{ inputs.environment }}
       VERSION_NUMBER: ${{ inputs.version }}
 
@@ -109,13 +102,13 @@ jobs:
           COMPONENT: ${{ inputs.component }}
           VERSION_VARIABLE: ${{ inputs.version_variable }}
           STATUS_URL: ${{ inputs.status_url }}
-          OTHER_RELEASE_PREFIX: ${{ inputs.other_release_prefix }}
+          INFRA_REPOSITORY: ${{ github.repository_owner }}/infra
         run: |
           ./dot-github/bin/deploy-release.py \
             "$VERSION_NUMBER" \
             "$ENVIRONMENT" \
             --deploy-repo ./deploy \
+            --infra-repository "$INFRA_REPOSITORY" \
             --component "$COMPONENT" \
             --version-variable "$VERSION_VARIABLE" \
-            --status-url "$STATUS_URL" \
-            --other-release-prefix "$OTHER_RELEASE_PREFIX"
+            --status-url "$STATUS_URL"

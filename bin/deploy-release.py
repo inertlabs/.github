@@ -6,7 +6,8 @@ Deploy a release of a Helium component (platform, connector) to an environment.
 This script handles the full deployment workflow, and is safe to re-run:
 1. Stop if the version is already live
 2. Commit the version to the deploy repo's main and push it
-3. Find and apply the Terraform plan, starting one if Terraform Cloud missed the push
+3. Wait for the infra repository's Terraform run to apply it (a release applies without approval), dispatching one when
+   the version was already on main or the run was cancelled
 4. Wait for deployment to complete
 """
 
@@ -17,7 +18,6 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
@@ -97,10 +97,10 @@ def commit_and_push_changes(deploy_repo_path, environment, version, version_vari
     release made in between is built on rather than lost.
 
     Returns:
-        tuple: (success: bool, changes_pushed: bool)
-            - (True, True) if changes were pushed successfully
-            - (True, False) if no changes needed (already up to date)
-            - (False, False) if an error occurred
+        tuple: (success: bool, pushed_sha: str or None)
+            - (True, sha) if changes were pushed successfully
+            - (True, None) if no changes needed (already up to date)
+            - (False, None) if an error occurred
     """
     print(f"\nCommitting and pushing changes ...")
 
@@ -110,11 +110,11 @@ def commit_and_push_changes(deploy_repo_path, environment, version, version_vari
     for attempt in range(1, attempts + 1):
         _reset_to_origin_main(deploy_repo_path)
         if not update_terraform_variables(deploy_repo_path, environment, version, version_variable):
-            return (False, False)
+            return (False, None)
 
         if _git(deploy_repo_path, "diff", "--quiet").returncode == 0:
             print("✓ No changes to commit - version already on main")
-            return (True, False)
+            return (True, None)
 
         result = _git(deploy_repo_path, "commit", "-m", commit_message, "--", variables_file)
         if result.returncode != 0:
@@ -123,246 +123,110 @@ def commit_and_push_changes(deploy_repo_path, environment, version, version_vari
         print("Pushing to origin ...")
         if _push_main(deploy_repo_path):
             print(f"✓ Committed and pushed: {commit_message}")
-            return (True, True)
+            return (True, _git(deploy_repo_path, "rev-parse", "HEAD").stdout.strip())
         if attempt < attempts:
             print(f"  Push rejected, main moved on; retrying from origin/main ({attempt}/{attempts}) ...")
 
     raise DeployRepoError(f"push still rejected after {attempts} attempts")
 
 
-def push_empty_release_commit(deploy_repo_path, environment, version, component, attempts=3):
-    """
-    Push an empty commit for the release to the deploy repo's main. Terraform Cloud fetches every push, so this makes
-    main its latest configuration even though no watched file changed (and so no run is queued).
-    """
-    commit_message = f"[{component}] Deploy {version} to {environment}"
-    for attempt in range(1, attempts + 1):
-        _reset_to_origin_main(deploy_repo_path)
-        result = _git(deploy_repo_path, "commit", "--allow-empty", "-m", commit_message)
-        if result.returncode != 0:
-            raise DeployRepoError(f"git commit failed: {result.stderr.strip()}")
-        if _push_main(deploy_repo_path):
-            print(f"✓ Pushed empty commit: {commit_message}")
-            return
-        if attempt < attempts:
-            print(f"  Push rejected, main moved on; retrying from origin/main ({attempt}/{attempts}) ...")
-    raise DeployRepoError(f"push of an empty commit still rejected after {attempts} attempts")
-
-
-def _version_in(variables_text, version_variable):
-    match = re.search(rf'variable "{re.escape(version_variable)}"\s*{{[^}}]*?default\s*=\s*"([^"]*)"', variables_text)
-    return match.group(1) if match else None
-
-
-TERRAFORM_API = "https://app.terraform.io/api/v2"
-
-TERRAFORM_DONE_STATUSES = {"apply_queued", "applying", "applied", "confirmed", "planned_and_finished"}
-TERRAFORM_FAILED_STATUSES = {"errored", "discarded", "canceled", "force_canceled"}
-
-
-class TerraformCloudUnavailableError(Exception):
-    """Terraform Cloud kept failing transiently (5xx, 429, or a connection error) through every retry."""
+class GitHubUnavailableError(Exception):
+    """GitHub kept failing transiently (5xx, 429, or a connection error) through every retry."""
 
 
 class DeployRepoError(Exception):
     """A git operation on the deploy repo failed."""
 
 
-def _tfc_request(method, url, headers, attempts=6, delay_seconds=10, **kwargs):
+def _github_request(method, path, token, attempts=6, delay_seconds=10, **kwargs):
     """
-    Make a Terraform Cloud API request, retrying transient failures.
+    Make a GitHub API request, retrying transient failures.
 
-    :raises TerraformCloudUnavailableError: when every attempt failed transiently.
+    :raises GitHubUnavailableError: when every attempt failed transiently.
     """
+    headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
     for attempt in range(1, attempts + 1):
         try:
-            response = requests.request(method, url, headers=headers, timeout=30, **kwargs)
-            if response.status_code != 429 and response.status_code < 500:
-                return response
-            reason = f"HTTP {response.status_code}"
+            response = requests.request(method, f"https://api.github.com/{path}", headers=headers, timeout=30,
+                                        **kwargs)
         except requests.RequestException as e:
             reason = type(e).__name__
-        if attempt < attempts:
-            print(f"  Terraform Cloud {reason}, retrying in {delay_seconds}s ({attempt}/{attempts}) ...")
-            time.sleep(delay_seconds)
-    raise TerraformCloudUnavailableError(f"{method} {url} failed after {attempts} attempts: {reason}")
-
-
-def _is_release_run(message, environment, version, component):
-    return message.startswith(f"[{component}] Deploy {version} to {environment}")
-
-
-def _start_release_run(headers, workspace_id, environment, version, component):
-    new_run_resp = _tfc_request("POST", f"{TERRAFORM_API}/runs", headers, json={
-        "data": {
-            "type": "runs",
-            "attributes": {"message": f"[{component}] Deploy {version} to {environment}"},
-            "relationships": {"workspace": {"data": {"type": "workspaces", "id": workspace_id}}},
-        }
-    })
-    new_run_resp.raise_for_status()
-    return datetime.fromisoformat(new_run_resp.json()['data']['attributes']['created-at'].replace('Z', '+00:00'))
-
-
-def _current_configuration(headers, workspace_id, deploy_repo_path, environment, version_variable):
-    """The commit of the configuration a run started through the API would plan, and the version it sets."""
-    workspace_resp = _tfc_request("GET", f"{TERRAFORM_API}/workspaces/{workspace_id}", headers)
-    workspace_resp.raise_for_status()
-    configuration_id = workspace_resp.json()['data']['relationships']['current-configuration-version']['data']['id']
-    ingress_resp = _tfc_request("GET", f"{TERRAFORM_API}/configuration-versions/{configuration_id}/ingress-attributes",
-                                headers)
-    ingress_resp.raise_for_status()
-    commit_sha = ingress_resp.json()['data']['attributes']['commit-sha']
-
-    variables_path = f"terraform/environments/{environment}/variables.tf"
-    for args in (("fetch", "origin", "main"), ("show", f"{commit_sha}:{variables_path}")):
-        result = _git(deploy_repo_path, *args)
-        if result.returncode != 0:
-            raise DeployRepoError(f"git {' '.join(args)} failed: {result.stderr.strip()}")
-    return commit_sha, _version_in(result.stdout, version_variable)
-
-
-def _start_missed_release_run(headers, workspace_id, deploy_repo_path, environment, version, version_variable,
-                              component, fetch_timeout_minutes=5):
-    """
-    Start the release's run when Terraform Cloud has none, because it missed the push (as during an outage). A run
-    started through the API plans the workspace's current configuration, the last commit Terraform Cloud fetched, so
-    when that doesn't set the version, an empty commit is pushed first for it to fetch. Returns when the run was
-    created, or None on failure.
-    """
-    commit_sha, configured_version = _current_configuration(headers, workspace_id, deploy_repo_path, environment,
-                                                            version_variable)
-    if configured_version != version:
-        print(f"  Terraform Cloud's current configuration ({commit_sha[:8]}) doesn't set {version}, pushing an empty "
-              f"commit for it to fetch ...")
-        push_empty_release_commit(deploy_repo_path, environment, version, component)
-        for _ in range((fetch_timeout_minutes * 60) // 10):
-            time.sleep(10)
-            commit_sha, configured_version = _current_configuration(headers, workspace_id, deploy_repo_path,
-                                                                    environment, version_variable)
-            if configured_version == version:
-                break
         else:
-            print(f"✗ Terraform Cloud didn't fetch a configuration setting {version} within {fetch_timeout_minutes} "
-                  f"minutes")
-            return None
-    print(f"  Starting a [{component}] run for version {version} on {commit_sha[:8]} ...")
-    return _start_release_run(headers, workspace_id, environment, version, component)
+            if response.status_code != 429 and response.status_code < 500:
+                response.raise_for_status()
+                return response
+            reason = f"HTTP {response.status_code}"
+        if attempt < attempts:
+            print(f"  GitHub {reason}, retrying in {delay_seconds}s ({attempt}/{attempts}) ...")
+            time.sleep(delay_seconds)
+    raise GitHubUnavailableError(f"{method} {path} failed after {attempts} attempts: {reason}")
 
 
-def find_and_apply_terraform_run(environment, version, terraform_token, component, other_release_prefix,
-                                 pushed_at, deploy_repo_path, version_variable, expect_new_run=True,
-                                 timeout_minutes=10):
-    """
-    Find the Terraform run for this release and apply it, discarding competing runs. A new run is one created after
-    ``pushed_at``, so an older run of the same version (a rollback or redeploy) isn't mistaken for it. A re-run that had
-    nothing to commit (``expect_new_run`` False) applies the release's run if it's still waiting, starts a new one if
-    it failed or Terraform Cloud missed the push (see ``_start_missed_release_run``), and otherwise has nothing to do.
-    """
-    print(f"\nFinding and applying Terraform run ...")
-
-    headers = {
-        "Authorization": f"Bearer {terraform_token}",
-        "Content-Type": "application/vnd.api+json"
-    }
-
-    # Get workspace details
-    workspace_resp = _tfc_request("GET", f"{TERRAFORM_API}/organizations/HeliumEdu/workspaces/{environment}",
-                                  headers)
-    workspace_resp.raise_for_status()
-    workspace_id = workspace_resp.json()['data']['id']
-
-    print(f"Workspace ID: {workspace_id}")
-
-    # Wait for and find the [component] run, discard competing runs
-    print(f"Waiting for [{component}] Terraform plan for version {version} ...")
-
-    iterations = (timeout_minutes * 60) // 10
-    run_id = None
-
-    for i in range(iterations):
+def _find_push_run(repository, token, commit_sha, timeout_minutes=5):
+    """The Terraform run the release's push started, or None if none started within ``timeout_minutes``."""
+    for _ in range((timeout_minutes * 60) // 10):
         time.sleep(10)
+        runs = _github_request("GET", f"repos/{repository}/actions/workflows/terraform.yml/runs", token,
+                               params={"head_sha": commit_sha, "event": "push"}).json()["workflow_runs"]
+        if runs:
+            return min(runs, key=lambda run: run["created_at"])["id"]
+    return None
 
-        # Get runs
+
+def _dispatch_run(repository, token, environment):
+    """Start a Terraform run for the environment; the bot's dispatch is a release, applying main without approval."""
+    print(f"  Dispatching a Terraform run for {environment} ...")
+    response = _github_request("POST", f"repos/{repository}/actions/workflows/terraform.yml/dispatches", token,
+                               json={"ref": "main", "inputs": {"environment": environment},
+                                     "return_run_details": True})
+    return response.json()["workflow_run_id"]
+
+
+def _wait_for_run(repository, token, run_id, timeout_minutes=120):
+    """The run's conclusion once it completes, or None if it doesn't within ``timeout_minutes``."""
+    deadline = time.monotonic() + timeout_minutes * 60
+    while time.monotonic() < deadline:
         try:
-            runs_resp = _tfc_request("GET", f"{TERRAFORM_API}/workspaces/{workspace_id}/runs", headers, attempts=1)
-        except TerraformCloudUnavailableError as e:
+            run = _github_request("GET", f"repos/{repository}/actions/runs/{run_id}", token, attempts=1).json()
+            if run["status"] == "completed":
+                return run["conclusion"]
+        except GitHubUnavailableError as e:
             print(f"  {e}; checking again ...")
-            continue
-        runs_resp.raise_for_status()
-        runs = runs_resp.json().get('data', [])
+        time.sleep(20)
+    return None
 
-        # Discard competing runs
-        for run in runs:
-            run_id_iter = run['id']
-            status = run['attributes']['status']
-            message = run['attributes'].get('message', '')
 
-            # Discard non-[component] planned/pending runs or wrong version; the other release applies its own
-            if status in ['planned', 'pending'] and not message.startswith(other_release_prefix) and \
-               not _is_release_run(message, environment, version, component):
+def wait_for_terraform_run(repository, token, environment, commit_sha):
+    """
+    Wait for ``repository``'s Terraform run that applies the release: the push run for ``commit_sha``, or a dispatched
+    one when the version was already on main (``commit_sha`` None, a re-run of a deploy). A run cancelled while it
+    queued is replaced by one dispatched run.
+    """
+    if commit_sha is None:
+        print("\nVersion already on main")
+        run_id = _dispatch_run(repository, token, environment)
+    else:
+        print(f"\nWaiting for the Terraform run for {commit_sha[:8]} ...")
+        run_id = _find_push_run(repository, token, commit_sha)
+        if run_id is None:
+            print("✗ No Terraform run started within 5 minutes")
+            return False
 
-                actions = run['attributes'].get('actions', {})
-                reject_endpoint = 'cancel' if actions.get('is-cancelable') else 'discard'
-
-                print(f"  Discarding run {run_id_iter}: {message}")
-                try:
-                    _tfc_request("POST", f"{TERRAFORM_API}/runs/{run_id_iter}/actions/{reject_endpoint}", headers,
-                                 json={"comment": f"Discarding in favor of official [{component}] release"})
-                except TerraformCloudUnavailableError as e:
-                    print(f"  {e}")
-
-        # Find our [component] run (runs are listed newest first)
-        release_run = next((run for run in runs
-                            if _is_release_run(run['attributes'].get('message', ''), environment, version, component)
-                            and (not expect_new_run or
-                                 datetime.fromisoformat(run['attributes']['created-at'].replace('Z', '+00:00'))
-                                 >= pushed_at)),
-                           None)
-
-        if release_run is None:
-            if not expect_new_run:
-                print(f"  No [{component}] run for version {version}: Terraform Cloud missed the push")
-                pushed_at = _start_missed_release_run(headers, workspace_id, deploy_repo_path, environment, version,
-                                                      version_variable, component)
-                if pushed_at is None:
-                    return False
-                expect_new_run = True
-            continue
-
-        status = release_run['attributes']['status']
-        if release_run['attributes'].get('actions', {}).get('is-confirmable'):
-            run_id = release_run['id']
-            print(f"✓ Found [{component}] run {run_id} for version {version}")
-            break
-        if status in TERRAFORM_DONE_STATUSES:
-            print(f"✓ [{component}] run {release_run['id']} for version {version} is already {status}, "
-                  f"nothing to apply")
+    for attempt in (1, 2):
+        print(f"✓ Found Terraform run https://github.com/{repository}/actions/runs/{run_id}")
+        conclusion = _wait_for_run(repository, token, run_id)
+        if conclusion == "success":
+            print("✓ Terraform run succeeded")
             return True
-        if status in TERRAFORM_FAILED_STATUSES:
-            if expect_new_run:
-                print(f"✗ [{component}] run {release_run['id']} for version {version} is {status}")
-                return False
-            print(f"  [{component}] run {release_run['id']} for version {version} is {status}, starting a new run ...")
-            pushed_at = _start_release_run(headers, workspace_id, environment, version, component)
-            expect_new_run = True
-
-    if not run_id:
-        print(f"✗ No [{component}] planned run found within {timeout_minutes} minutes")
-        return False
-
-    # Apply the plan
-    print(f"Applying Terraform plan {run_id} ...")
-    apply_resp = _tfc_request("POST", f"{TERRAFORM_API}/runs/{run_id}/actions/apply", headers,
-                              json={"comment": f"[{component}] Apply {version}"})
-
-    if apply_resp.status_code not in [200, 202]:
-        print(f"✗ Apply failed with HTTP {apply_resp.status_code}")
-        print(f"Response: {apply_resp.text}")
-        return False
-
-    print("✓ Apply triggered successfully")
-    return True
+        if conclusion is None:
+            print("✗ Terraform run didn't finish within 120 minutes")
+            return False
+        if conclusion != "cancelled" or attempt == 2:
+            break
+        print("  Terraform run was cancelled")
+        run_id = _dispatch_run(repository, token, environment)
+    print(f"✗ Terraform run concluded {conclusion}")
+    return False
 
 
 def _live_version(status_url):
@@ -406,11 +270,11 @@ def main():
     parser.add_argument("version", help="Version to deploy (e.g., 1.18.10)")
     parser.add_argument("environment", choices=["dev", "prod"], help="Environment to deploy to")
     parser.add_argument("--deploy-repo", required=True, help="Path to deploy repository")
+    parser.add_argument("--infra-repository", required=True,
+                        help="Infra repository, owner/name (e.g., inertlabs/infra)")
     parser.add_argument("--component", required=True, help="Component to deploy, the commit prefix (e.g., platform)")
     parser.add_argument("--version-variable", required=True, help="Terraform version variable (e.g., helium_version)")
     parser.add_argument("--status-url", required=True, help="URL that reports the live version as JSON `version`")
-    parser.add_argument("--other-release-prefix", required=True,
-                        help="Commit prefix of the other release's runs, which it applies itself (e.g., [connector])")
     parser.add_argument("--skip-wait", action="store_true", help="Skip waiting for deployment")
 
     args = parser.parse_args()
@@ -420,9 +284,9 @@ def main():
     print(f"Skip wait: {args.skip_wait}\n")
 
     # Get required environment variables
-    terraform_token = os.environ.get('TERRAFORM_API_TOKEN')
-    if not terraform_token:
-        print("✗ TERRAFORM_API_TOKEN environment variable required")
+    github_token = os.environ.get('GITHUB_TOKEN')
+    if not github_token:
+        print("✗ GITHUB_TOKEN environment variable required")
         return 1
 
     if _live_version(args.status_url) == args.version:
@@ -430,23 +294,19 @@ def main():
         return 0
 
     # Commit and push
-    pushed_at = datetime.now(timezone.utc)
     try:
-        success, changes_pushed = commit_and_push_changes(args.deploy_repo, args.environment, args.version,
-                                                          args.version_variable, args.component)
+        success, pushed_sha = commit_and_push_changes(args.deploy_repo, args.environment, args.version,
+                                                      args.version_variable, args.component)
     except DeployRepoError as e:
         print(f"✗ {e}")
         return 1
     if not success:
         return 1
 
-    # Find and apply Terraform run (a re-run with nothing to commit still applies a run left waiting)
     try:
-        if not find_and_apply_terraform_run(args.environment, args.version, terraform_token, args.component,
-                                            args.other_release_prefix, pushed_at, args.deploy_repo,
-                                            args.version_variable, expect_new_run=changes_pushed):
+        if not wait_for_terraform_run(args.infra_repository, github_token, args.environment, pushed_sha):
             return 1
-    except (TerraformCloudUnavailableError, DeployRepoError) as e:
+    except (GitHubUnavailableError, requests.HTTPError) as e:
         print(f"✗ {e}")
         return 1
 
