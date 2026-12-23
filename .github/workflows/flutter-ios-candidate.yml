@@ -261,18 +261,18 @@ jobs:
           echo "number=$NUMBER" >> "$GITHUB_OUTPUT"
           echo "Build: ${VERSION}+${NUMBER}"
 
+      - name: Test native code
+        if: inputs.test_target != ''
+        env:
+          TEST_TARGET: ${{ inputs.test_target }}
+        run: make "$TEST_TARGET"
+
       - name: Build IPA
         env:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.app_store_connect_api_key_id }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.app_store_connect_api_issuer_id }}
           VERSION: ${{ needs.check.outputs.version }}
         run: make build-ipa BUILD=${{ steps.build-number.outputs.number }}
-
-      - name: Test native code
-        if: inputs.test_target != ''
-        env:
-          TEST_TARGET: ${{ inputs.test_target }}
-        run: make "$TEST_TARGET"
 
       - name: Deploy to TestFlight
         env:

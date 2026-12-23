@@ -246,6 +246,12 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.android_keystore_base64 }}
         run: echo -n "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload-key.jks"
 
+      - name: Test native code
+        if: inputs.test_target != ''
+        env:
+          TEST_TARGET: ${{ inputs.test_target }}
+        run: make "$TEST_TARGET"
+
       - name: Build app bundle
         env:
           SIGNING_KEY_ALIAS: ${{ secrets.android_signing_key_alias }}
@@ -254,12 +260,6 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.android_signing_store_password }}
           VERSION: ${{ steps.version.outputs.version }}
         run: make build-aab BUILD=${{ steps.build-number.outputs.number }}
-
-      - name: Test native code
-        if: inputs.test_target != ''
-        env:
-          TEST_TARGET: ${{ inputs.test_target }}
-        run: make "$TEST_TARGET"
 
       - name: Deploy to Google Play Internal track
         env:
