@@ -88,6 +88,16 @@ on:
         required: false
         type: string
         default: ''
+      google_play_workload_identity_provider:
+        description: "Google Workload Identity provider to sign in to Google Play with, instead of a key (the caller grants `id-token: write`)"
+        required: false
+        type: string
+        default: ''
+      google_play_service_account:
+        description: "Google Play publisher account to sign in as, with google_play_workload_identity_provider"
+        required: false
+        type: string
+        default: ''
     secrets:
       app_store_connect_api_key_id:
         required: false
@@ -106,15 +116,15 @@ on:
       google_play_service_account_key:
         required: false
 
-permissions:
-  contents: read
-  actions: read
-
+# No workflow-wide `permissions`: they'd cap the caller's, and keyless Google Play sign-in needs its `id-token: write`
 jobs:
   # Only `fastlane` runs, but on the Mac: it shares ~/.appstoreconnect with every iOS deploy there, so it takes the same
   # lock.
   ios:
     if: inputs.ios
+    permissions:
+      contents: read
+      actions: read
     runs-on: ${{ fromJSON(inputs.ios_runs_on) }}
     timeout-minutes: 90
     concurrency:
@@ -245,10 +255,25 @@ jobs:
       - name: Install Fastlane
         run: cd android && bundle install
 
-      - name: Write Google Play service account key
+      - name: Sign in to Google Play
+        id: google-play
+        if: inputs.google_play_workload_identity_provider != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ inputs.google_play_workload_identity_provider }}
+          service_account: ${{ inputs.google_play_service_account }}
+          export_environment_variables: false
+
+      - name: Write Google Play credentials
         env:
+          CREDENTIALS_FILE: ${{ steps.google-play.outputs.credentials_file_path }}
           GOOGLE_PLAY_SERVICE_ACCOUNT_KEY: ${{ secrets.google_play_service_account_key }}
-        run: echo "$GOOGLE_PLAY_SERVICE_ACCOUNT_KEY" > android/service-account-key.json
+        run: |
+          if [ -n "$CREDENTIALS_FILE" ]; then
+            cp "$CREDENTIALS_FILE" android/service-account-key.json
+          else
+            echo "$GOOGLE_PLAY_SERVICE_ACCOUNT_KEY" > android/service-account-key.json
+          fi
 
       - name: ${{ inputs.submit_for_review && 'Submit for Production review' || 'Stage Production draft' }}
         env:
@@ -284,4 +309,4 @@ jobs:
 
       - name: Cleanup
         if: always()
-        run: rm -f android/service-account-key.json
+        run: rm -f android/service-account-key.json gha-creds-*.json

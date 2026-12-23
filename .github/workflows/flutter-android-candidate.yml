@@ -41,9 +41,19 @@ on:
         required: false
         type: string
         default: ''
+      google_play_workload_identity_provider:
+        description: "Google Workload Identity provider to sign in to Google Play with, instead of a key (the caller grants `id-token: write`)"
+        required: false
+        type: string
+        default: ''
+      google_play_service_account:
+        description: "Google Play publisher account to sign in as, with google_play_workload_identity_provider"
+        required: false
+        type: string
+        default: ''
     secrets:
       google_play_service_account_key:
-        required: true
+        required: false
       android_keystore_base64:
         required: true
       android_signing_key_alias:
@@ -69,9 +79,7 @@ on:
         description: "The Play version code"
         value: ${{ jobs.build.outputs.version_code }}
 
-permissions:
-  contents: read
-
+# No `permissions` here: they'd cap the caller's, and keyless Google Play sign-in needs its `id-token: write`
 jobs:
   build:
     runs-on: ${{ fromJSON(inputs.runs_on) }}
@@ -199,10 +207,25 @@ jobs:
       - name: Install Fastlane
         run: cd android && bundle install
 
-      - name: Write Google Play service account key
+      - name: Sign in to Google Play
+        id: google-play
+        if: inputs.google_play_workload_identity_provider != ''
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ inputs.google_play_workload_identity_provider }}
+          service_account: ${{ inputs.google_play_service_account }}
+          export_environment_variables: false
+
+      - name: Write Google Play credentials
         env:
+          CREDENTIALS_FILE: ${{ steps.google-play.outputs.credentials_file_path }}
           GOOGLE_PLAY_SERVICE_ACCOUNT_KEY: ${{ secrets.google_play_service_account_key }}
-        run: echo "$GOOGLE_PLAY_SERVICE_ACCOUNT_KEY" > android/service-account-key.json
+        run: |
+          if [ -n "$CREDENTIALS_FILE" ]; then
+            cp "$CREDENTIALS_FILE" android/service-account-key.json
+          else
+            echo "$GOOGLE_PLAY_SERVICE_ACCOUNT_KEY" > android/service-account-key.json
+          fi
 
       # The version code comes from Play (the highest on any track, plus one), so builds stay in order however they're
       # started.
@@ -266,7 +289,7 @@ jobs:
           FIREBASE_OPTIONS_DART: ${{ secrets.firebase_options_dart }}
           GOOGLE_SERVICES_JSON: ${{ secrets.google_services_json }}
         run: |
-          rm -f .env android/service-account-key.json "$RUNNER_TEMP/upload-key.jks"
+          rm -f .env android/service-account-key.json gha-creds-*.json "$RUNNER_TEMP/upload-key.jks"
           if [ -n "$FIREBASE_OPTIONS_DART" ]; then rm -f lib/firebase_options.dart; fi
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then rm -f android/app/google-services.json; fi
 

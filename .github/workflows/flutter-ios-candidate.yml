@@ -121,8 +121,8 @@ jobs:
     needs: check
     if: needs.check.outputs.released != 'true'
     runs-on: ${{ fromJSON(inputs.runs_on) }}
-    # 48 minutes for the deploy (TestFlight processing is slow and variable) plus up to 60 waiting for another iOS
-    # deploy on a self-hosted Mac to release the lock.
+    # 48 minutes for the deploy (slow and variable where the app waits for TestFlight processing) plus up to 60 waiting
+    # for another iOS deploy on a self-hosted Mac to release the lock.
     timeout-minutes: 110
     concurrency:
       group: ${{ inputs.app_name }}-testflight
