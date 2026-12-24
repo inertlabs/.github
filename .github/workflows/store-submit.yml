@@ -160,6 +160,10 @@ jobs:
             sudo chown "$USER":staff /Users/runner/hostedtoolcache
           fi
 
+      - name: Give this job its own gem folder
+        if: runner.environment == 'self-hosted'
+        run: echo "GEM_HOME=$RUNNER_TEMP/gems" >> "$GITHUB_ENV"
+
       - name: Setup Ruby
         uses: ruby/setup-ruby@v1
         with:
@@ -243,6 +247,10 @@ jobs:
           path: build/release-candidate
           run-id: ${{ inputs.build_run_id }}
           github-token: ${{ github.token }}
+
+      - name: Give this job its own gem folder
+        if: runner.environment == 'self-hosted'
+        run: echo "GEM_HOME=$RUNNER_TEMP/gems" >> "$GITHUB_ENV"
 
       - name: Setup Ruby
         uses: ruby/setup-ruby@v1
