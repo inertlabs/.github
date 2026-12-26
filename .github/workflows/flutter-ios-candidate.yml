@@ -11,6 +11,11 @@ on:
         description: "Short app name; names the TestFlight concurrency group"
         required: true
         type: string
+      working_directory:
+        description: "The Flutter app's folder, when it isn't the top of the repo; version_file is still from the top"
+        required: false
+        type: string
+        default: '.'
       version_file:
         description: "Path to the file containing the version"
         required: false
@@ -124,6 +129,9 @@ jobs:
     # 48 minutes for the deploy (slow and variable where the app waits for TestFlight processing) plus up to 60 waiting
     # for another iOS deploy on a self-hosted Mac to release the lock.
     timeout-minutes: 110
+    defaults:
+      run:
+        working-directory: ${{ inputs.working_directory }}
     concurrency:
       group: ${{ inputs.app_name }}-testflight
       cancel-in-progress: false
@@ -213,6 +221,8 @@ jobs:
 
       - name: Install pods
         uses: alexdlaird/shipshape/pod-install@v1
+        with:
+          ios-directory: ${{ inputs.working_directory }}/ios
 
       - name: Ensure tool cache directory is writable
         if: runner.environment == 'self-hosted'
@@ -233,7 +243,7 @@ jobs:
           ruby-version: '3.3'
           bundler: 'Gemfile.lock'
           bundler-cache: true
-          working-directory: ios
+          working-directory: ${{ inputs.working_directory }}/ios
 
       - name: Install Fastlane
         run: cd ios && bundle install
@@ -297,7 +307,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ios-build
-          path: build/release-candidate/build_number.txt
+          path: ${{ inputs.working_directory }}/build/release-candidate/build_number.txt
           retention-days: 90
 
       # Symbolicates native frames in Crashlytics reports. Runs before Cleanup, which removes the plist.
