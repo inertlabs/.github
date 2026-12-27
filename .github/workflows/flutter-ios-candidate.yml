@@ -61,6 +61,11 @@ on:
         required: false
         type: string
         default: ''
+      ad_hoc_path:
+        description: "Folder in working_directory where `make build-ipa` also puts an IPA for registered devices, kept as the `ios-ad-hoc` artifact; empty keeps none"
+        required: false
+        type: string
+        default: ''
     secrets:
       app_store_connect_api_key_id:
         required: true
@@ -309,6 +314,15 @@ jobs:
           name: ios-build
           path: ${{ inputs.working_directory }}/build/release-candidate/build_number.txt
           retention-days: 90
+
+      - name: Keep the IPA for registered devices
+        if: inputs.ad_hoc_path != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-ad-hoc
+          path: ${{ inputs.working_directory }}/${{ inputs.ad_hoc_path }}/*.ipa
+          if-no-files-found: warn
+          retention-days: 30
 
       # Symbolicates native frames in Crashlytics reports. Runs before Cleanup, which removes the plist.
       - name: Upload dSYMs to Crashlytics
